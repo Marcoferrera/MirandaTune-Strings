@@ -1,16 +1,8 @@
-#include <string>
 #include <vector>
 #include <cmath>
-#include <complex>
 #include <algorithm>
 
 constexpr double kPi = 3.14159265358979323846;
-
-#if defined(_WIN32)
-#define DSP_EXPORT __declspec(dllexport)
-#else
-#define DSP_EXPORT __attribute__((visibility("default")))
-#endif
 
 static double processStringBufferImpl(const double* buffer, int length,
                                      int sampleRate, double* confidence) {
@@ -115,19 +107,12 @@ static double processStringBufferImpl(const double* buffer, int length,
     return frequency;
 }
 
-extern "C" DSP_EXPORT double processStringBuffer(
-    const double* buffer, int length, int sampleRate) {
-    return processStringBufferImpl(buffer, length, sampleRate, nullptr);
+static double detect(const double* x, int n, int) {
+    double confidence = 0;
+    const double frequency = processStringBufferImpl(x, n, 22050, &confidence);
+    return confidence >= 0.75 ? frequency : 0;
 }
 
-extern "C" DSP_EXPORT double processStringBufferWithConfidence(
-    const double* buffer, int length, int sampleRate, double* confidence) {
-    return processStringBufferImpl(buffer, length, sampleRate, confidence);
-}
-
-static double detect(double* x,int n,int type){
-    double confidence=0; double f=processStringBufferWithConfidence(x,n,22050,&confidence); return confidence>=0.75?f:0;
-}
 #ifdef __ANDROID__
 #include <jni.h>
 extern "C" JNIEXPORT jdouble JNICALL
