@@ -1,11 +1,11 @@
-#include <vector>
-#include <cmath>
 #include <algorithm>
+#include <cmath>
+#include <vector>
 
 constexpr double kPi = 3.14159265358979323846;
 
-static double processStringBufferImpl(const double* buffer, int length,
-                                     int sampleRate, double* confidence) {
+static double processStringBufferImpl(const double* buffer, int length, int sampleRate,
+                                      double* confidence) {
     if (confidence != nullptr) *confidence = 0.0;
     if (buffer == nullptr || length <= 0 || sampleRate <= 0) return 0.0;
 
@@ -16,48 +16,34 @@ static double processStringBufferImpl(const double* buffer, int length,
     if (rms < 0.01) return 0.0;
 
     // Limites dinâmicos de frequência
-    const double minFreq = 30.0;
-    const double maxFreq = 1700.0;
+    const double minFreq = 27.0;
+    const double maxFreq = 2400.0;
     int tauMin = (int)std::floor((double)sampleRate / maxFreq);
     int tauMax = (int)std::ceil((double)sampleRate / minFreq);
     if (tauMin < 1) tauMin = 1;
     if (tauMax >= length / 2) tauMax = length / 2 - 1;
     if (tauMax <= tauMin) return 0.0;
 
-    const int windowSize = length - tauMax;
-    if (windowSize <= 0) return 0.0;
-
-    // (a) Função de Diferença
-    std::vector<double> diff(tauMax + 1, 0.0);
-    for (int tau = tauMin; tau <= tauMax; tau++) {
-        double sum = 0.0;
-        for (int j = 0; j < windowSize; j++) {
+    // Conservar a janela de 30 Hz nos registros usuais e normalizar as
+    // últimas defasagens pela quantidade de pares disponíveis no Si grave.
+    const int windowSize = length - std::min(tauMax, sampleRate / 30);
+    std::vector<double> diff(tauMax + 1);
+    std::vector<double> cmndf(tauMax + 1, 1.0);
+    double running = 0;
+    int tauEstimate = -1;
+    for (int tau = 1; tau <= tauMax; ++tau) {
+        int pairs = std::min(windowSize, length - tau);
+        double sum = 0;
+        for (int j = 0; j < pairs; ++j) {
             double d = buffer[j] - buffer[j + tau];
             sum += d * d;
         }
-        diff[tau] = sum;
-    }
-
-    // (b) CMNDF
-    std::vector<double> cmndf(tauMax + 1, 0.0);
-    cmndf[0] = 1.0;
-    double running = 0.0;
-    for (int tau = 1; tau <= tauMax; tau++) {
+        diff[tau] = sum / pairs;
         running += diff[tau];
-        if (running <= 0.0) {
-            cmndf[tau] = 1.0;
-        } else {
-            cmndf[tau] = diff[tau] * (double)tau / running;
-        }
-    }
-
-    // (c) Limiar absoluto: primeiro mínimo local abaixo de 0.15
-    const double threshold = 0.15;
-    int tauEstimate = -1;
-    for (int tau = tauMin; tau <= tauMax; tau++) {
-        if (cmndf[tau] < threshold) {
-            while (tau + 1 <= tauMax && cmndf[tau + 1] < cmndf[tau]) tau++;
-            tauEstimate = tau;
+        if (running > 0) cmndf[tau] = diff[tau] * tau / running;
+        // O primeiro mínimo válido já tem os dois vizinhos para interpolar.
+        if (tau > tauMin && cmndf[tau - 1] < .15 && cmndf[tau] >= cmndf[tau - 1]) {
+            tauEstimate = tau - 1;
             break;
         }
     }
@@ -66,9 +52,12 @@ static double processStringBufferImpl(const double* buffer, int length,
     // (d) Interpolação parabólica
     double betterTau = (double)tauEstimate;
     if (tauEstimate > 0 && tauEstimate < tauMax) {
-        double x0 = cmndf[tauEstimate - 1];
-        double x1 = cmndf[tauEstimate];
-        double x2 = cmndf[tauEstimate + 1];
+        // Nos graves, preservar o mínimo normalizado. Nos agudos, evitar o
+        // viés da normalização quando há poucas amostras por período.
+        const auto& curve = tauEstimate >= 100 ? cmndf : diff;
+        double x0 = curve[tauEstimate - 1];
+        double x1 = curve[tauEstimate];
+        double x2 = curve[tauEstimate + 1];
         double denom = 2.0 * (2.0 * x1 - x2 - x0);
         if (denom != 0.0) {
             betterTau = (double)tauEstimate + (x2 - x0) / denom;
@@ -95,11 +84,13 @@ static double processStringBufferImpl(const double* buffer, int length,
             imaginary -= buffer[i] * window * std::sin(phase);
         }
         const double magnitude = std::hypot(real, imaginary);
-        if (harmonic == 1) fundamentalMagnitude = magnitude;
-        else maxHarmonicMagnitude = std::max(maxHarmonicMagnitude, magnitude);
+        if (harmonic == 1)
+            fundamentalMagnitude = magnitude;
+        else
+            maxHarmonicMagnitude = std::max(maxHarmonicMagnitude, magnitude);
     }
-    if (maxHarmonicMagnitude > 0.0 &&
-        fundamentalMagnitude < 0.15 * maxHarmonicMagnitude) return 0.0;
+    if (maxHarmonicMagnitude > 0.0 && fundamentalMagnitude < 0.15 * maxHarmonicMagnitude)
+        return 0.0;
 
     if (confidence != nullptr) {
         *confidence = std::max(0.0, std::min(1.0, 1.0 - cmndf[tauEstimate]));
@@ -115,13 +106,13 @@ static double detect(const double* x, int n, int) {
 
 #ifdef __ANDROID__
 #include <jni.h>
-extern "C" JNIEXPORT jdouble JNICALL
-Java_io_github_marcoferrera_strings_MainActivity_measure(JNIEnv* env,jclass,jshortArray data,jint type){
-    int n=env->GetArrayLength(data);
+extern "C" JNIEXPORT jdouble JNICALL Java_io_github_marcoferrera_strings_MainActivity_measure(
+    JNIEnv* env, jclass, jshortArray data, jint type) {
+    int n = env->GetArrayLength(data);
     std::vector<short> pcm(n);
-    env->GetShortArrayRegion(data,0,n,pcm.data());
+    env->GetShortArrayRegion(data, 0, n, pcm.data());
     std::vector<double> x(n);
-    for(int i=0;i<n;i++) x[i]=pcm[i]/32768.;
-    return detect(x.data(),n,type);
+    for (int i = 0; i < n; i++) x[i] = pcm[i] / 32768.;
+    return detect(x.data(), n, type);
 }
 #endif
